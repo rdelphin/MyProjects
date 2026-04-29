@@ -966,29 +966,31 @@ body {
         flex-direction: column;
     }
     
-    /* Form sections (size, orientation, zoom) stay at top */
-    .form-section {
+    /* Zoom control appears first (right after preview) */
+    #zoomSection {
         order: 1;
     }
     
-    /* Mount section comes after form sections */
-    #mountSection,
-    #clockHandsSection,
-    #frameOptionsSection {
+    /* Size and orientation follow zoom */
+    .form-section {
         order: 2;
     }
     
-    /* Price/cart row moves after mounts */
-    .price-cart-row {
+    /* Mount sections come after form sections */
+    #mountSection,
+    #clockHandsSection,
+    #frameOptionsSection {
         order: 3;
-        flex-direction: column;
-        gap: var(--space-4);
-        align-items: stretch;
     }
     
-    /* Upload button stays at bottom */
+    /* Upload button after mounts */
     .upload-new-btn {
         order: 4;
+    }
+    
+    /* Sticky CTA stays at bottom (no order needed, naturally last) */
+    .sticky-cta-wrapper {
+        order: 5;
     }
     
     .order-title {
