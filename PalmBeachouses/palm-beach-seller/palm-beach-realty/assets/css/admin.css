@@ -1,0 +1,307 @@
+/* ==========================================================================
+   Palm Beach Realty — Admin styles (lead dashboard, options page)
+   Loaded only on theme admin screens.
+   ========================================================================== */
+
+.pbr-wrap {
+	max-width: 1280px;
+	margin: 20px 20px 0;
+	/* Sit above the fixed #adminmenuback backdrop (z-index: 1) so the lead
+	   detail content is never covered by the admin menu strip. Scoped to
+	   this theme's admin pages only (admin.css is enqueued on pbr-leads
+	   screens), so it cannot affect the rest of the WordPress dashboard. */
+	position: relative;
+	z-index: 2;
+}
+
+/* Summary chips ----------------------------------------------------------- */
+.pbr-summary {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	margin: 18px 0;
+}
+
+.pbr-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 14px;
+	border: 1px solid #dcdcde;
+	border-radius: 999px;
+	background: #fff;
+	color: #1d2327;
+	text-decoration: none;
+	font-size: 13px;
+	transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pbr-chip:hover {
+	border-color: #2271b1;
+	text-decoration: none;
+}
+
+.pbr-chip.is-active {
+	background: #0e2a47;
+	border-color: #0e2a47;
+	color: #fff;
+}
+
+.pbr-chip__count {
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+}
+
+.pbr-chip.is-active .pbr-chip__count {
+	color: #d9a441;
+}
+
+/* Toolbar ------------------------------------------------------------------ */
+.pbr-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 18px 0;
+	flex-wrap: wrap;
+}
+
+.pbr-toolbar input[type="search"] {
+	min-width: 320px;
+}
+
+.pbr-toolbar__spacer {
+	flex: 1;
+}
+
+/* Table -------------------------------------------------------------------- */
+.pbr-table {
+	margin-top: 8px;
+}
+
+.pbr-table th {
+	white-space: nowrap;
+}
+
+.pbr-table .pbr-muted {
+	color: #8c8f94;
+}
+
+/* Status pills ------------------------------------------------------------- */
+.pbr-status {
+	display: inline-block;
+	padding: 3px 10px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	white-space: nowrap;
+}
+
+.pbr-status--new             { background: #e7f1fb; color: #1d4f8c; }
+.pbr-status--reviewing       { background: #e6f7f2; color: #0f6b52; }
+.pbr-status--cma_in_progress { background: #fdf3e0; color: #9a6a0b; }
+.pbr-status--cma_sent        { background: #ece7fb; color: #5b48b0; }
+.pbr-status--follow_up       { background: #eef4fb; color: #2a6db0; }
+.pbr-status--appointment     { background: #fdeef4; color: #a13d6f; }
+.pbr-status--listing_signed  { background: #e9f6ec; color: #1e7a3c; }
+.pbr-status--closed          { background: #ececec; color: #50575e; }
+
+/* Empty state -------------------------------------------------------------- */
+.pbr-empty {
+	margin: 24px 0;
+	padding: 28px;
+	text-align: center;
+	border: 1px dashed #dcdcde;
+	border-radius: 8px;
+	color: #646970;
+}
+
+/* Lead detail — centered single column ------------------------------------ */
+.pbr-grid {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: 24px;
+	margin-top: 18px;
+	max-width: 860px;
+	margin-left: auto;
+	margin-right: auto;
+}
+
+.pbr-col {
+	display: grid;
+	grid-template-columns: 1fr;
+	gap: 24px;
+}
+
+.pbr-col .card {
+	margin-bottom: 0;
+	padding: 24px 28px;
+	background: #fff;
+	border: 1px solid #e0e0e0;
+	border-radius: 10px;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.pbr-col .card h2 {
+	margin-top: 0;
+	margin-bottom: 16px;
+	padding-bottom: 10px;
+	border-bottom: 2px solid #0e2a47;
+	font-size: 15px;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	color: #0e2a47;
+}
+
+.pbr-dl {
+	margin: 0;
+	display: grid;
+	grid-template-columns: 180px 1fr;
+	gap: 10px 20px;
+}
+
+.pbr-dl dt {
+	font-weight: 600;
+	color: #50575e;
+	font-size: 12px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	padding-top: 3px;
+}
+
+.pbr-dl dd {
+	margin: 0;
+	word-break: break-word;
+	font-size: 14px;
+	color: #1d2327;
+}
+
+.pbr-muted {
+	color: #8c8f94;
+}
+
+/* Follow-up list ----------------------------------------------------------- */
+.pbr-followups {
+	list-style: none;
+	margin: 14px 0 0;
+	padding: 0;
+	max-width: 640px;
+}
+
+.pbr-followups li {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	padding: 10px 0;
+	border-bottom: 1px solid #f0f0f1;
+	flex-wrap: wrap;
+}
+
+.pbr-followups li:last-child {
+	border-bottom: 0;
+}
+
+.pbr-fu-type {
+	display: inline-block;
+	min-width: 88px;
+	text-align: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.pbr-fu-type--note        { background: #f0f0f1; color: #50575e; }
+.pbr-fu-type--call        { background: #e7f1fb; color: #1d4f8c; }
+.pbr-fu-type--email       { background: #e6f7f2; color: #0f6b52; }
+.pbr-fu-type--appointment { background: #fdeef4; color: #a13d6f; }
+.pbr-fu-type--cmasent     { background: #ece7fb; color: #5b48b0; }
+
+.pbr-fu-date {
+	color: #8c8f94;
+	font-size: 12px;
+	white-space: nowrap;
+}
+
+.pbr-fu-text {
+	flex: 1;
+	min-width: 200px;
+}
+
+/* Options page ------------------------------------------------------------- */
+.pbr-options-note {
+	max-width: 720px;
+	margin: 12px 0 20px;
+	padding: 12px 16px;
+	background: #f6f7f7;
+	border-left: 4px solid #2271b1;
+	border-radius: 4px;
+	color: #50575e;
+}
+
+.pbr-options-note code {
+	background: #eef1f4;
+	padding: 1px 5px;
+	border-radius: 3px;
+}
+
+/* New lead form ------------------------------------------------------------ */
+.pbr-newlead {
+	max-width: 760px;
+	margin: 18px auto 0;
+	padding: 24px 28px;
+	background: #fff;
+	border: 1px solid #e0e0e0;
+	border-radius: 10px;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.pbr-newlead h2 {
+	margin-top: 0;
+	margin-bottom: 16px;
+	padding-bottom: 10px;
+	border-bottom: 2px solid #0e2a47;
+	font-size: 15px;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	color: #0e2a47;
+}
+
+.pbr-newlead__grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 16px 20px;
+}
+
+.pbr-newlead__grid .pbr-field--full {
+	grid-column: 1 / -1;
+}
+
+.pbr-newlead .pbr-field label {
+	display: block;
+	font-weight: 600;
+	font-size: 12px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: #50575e;
+	margin-bottom: 5px;
+}
+
+.pbr-newlead .pbr-field input,
+.pbr-newlead .pbr-field select,
+.pbr-newlead .pbr-field textarea {
+	width: 100%;
+}
+
+.pbr-newlead__actions {
+	margin-top: 20px;
+	display: flex;
+	gap: 10px;
+	align-items: center;
+}
+
+@media (max-width: 782px) {
+	.pbr-newlead__grid {
+		grid-template-columns: 1fr;
+	}
+}

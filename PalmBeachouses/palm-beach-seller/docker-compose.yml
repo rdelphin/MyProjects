@@ -1,0 +1,62 @@
+version: "3.8"
+
+services:
+  db:
+    image: mariadb:10.11
+    container_name: pbs-mysql
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: palmbeach
+      MARIADB_USER: pbsuser
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    volumes:
+      - pbs_db_data:/var/lib/mysql
+    networks:
+      - pbs-net
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: pbs-mailhog
+    restart: unless-stopped
+    ports:
+      - "8090:8025"   # web UI
+      - "1025:1025"   # SMTP sink
+    networks:
+      - pbs-net
+
+  web:
+    image: wordpress:6.8-php8.3
+    container_name: pbs-site
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8082:80"
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: palmbeach
+      WORDPRESS_DB_USER: pbsuser
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
+      WORDPRESS_TABLE_PREFIX: wp_
+      WORDPRESS_DEBUG: "1"
+    volumes:
+      - pbs_wp_data:/var/www/html
+      # Palm Beach Realty theme (fresh seller-lead build)
+      - ./palm-beach-realty:/var/www/html/wp-content/themes/palm-beach-realty:ro
+    networks:
+      - pbs-net
+
+volumes:
+  pbs_db_data:
+  pbs_wp_data:
+
+networks:
+  pbs-net:
+    driver: bridge
