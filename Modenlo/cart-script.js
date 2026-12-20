@@ -29,8 +29,22 @@ function removeItem(itemId) {
     if (!confirmed) return;
     
     const cart = getCart();
+    const removedItem = cart.find(item => item.id === itemId);
     const updatedCart = cart.filter(item => item.id !== itemId);
     saveCart(updatedCart);
+    
+    // Clean up this item's images: browser copy + server temp copy.
+    // (Images are only saved permanently after a successful order, so a removed
+    // cart item's temporary image is no longer needed.)
+    if (window.ImageStore) {
+        window.ImageStore.deleteItemBlob(itemId);
+    }
+    if (removedItem && removedItem.imageId && typeof API_BASE !== 'undefined') {
+        fetch(`${API_BASE}/temp-image/${removedItem.imageId}`, { method: 'DELETE' }).catch(() => {
+            // Non-fatal: the server TTL cleanup will remove it eventually
+        });
+    }
+    
     loadCart();
 }
 
@@ -173,6 +187,12 @@ function displayCartItems(cart) {
 // Load and display cart
 function loadCart() {
     const cart = getCart();
+    
+    // Clean up browser image copies that are no longer in the cart
+    if (window.ImageStore) {
+        window.ImageStore.sweepOrphans(cart);
+    }
+    
     displayCartItems(cart);
     updateOrderSummary(cart);
 }

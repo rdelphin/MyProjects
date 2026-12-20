@@ -296,6 +296,70 @@ function getFullCart() {
     return cart ? JSON.parse(cart) : [];
 }
 
+// Ensure every cart item has a live image on the server.
+// Images are stored TEMPORARILY at add-to-cart and only become permanent after
+// a successful order. If a server temp copy expired (cart idle past the TTL),
+// re-upload it from the browser-side IndexedDB copy so no image is lost during
+// checkout. Updates the localStorage cart so retries use the fresh imageId.
+async function ensureImagesAvailable(fullCart, submitButton) {
+    let anyReuploaded = false;
+    
+    for (let i = 0; i < fullCart.length; i++) {
+        const item = fullCart[i];
+        if (!item.imageId) continue; // legacy item with embedded imageData
+        
+        submitButton.textContent = `Verifying image ${i + 1} of ${fullCart.length}...`;
+        
+        // Check the server temp copy is still there
+        let status = 'missing';
+        try {
+            const response = await fetch(`${API_BASE}/image/${item.imageId}`);
+            if (response.ok) {
+                const data = await response.json();
+                status = data.status || 'missing';
+            }
+        } catch (error) {
+            console.warn('[CHECKOUT] Could not verify image', item.imageId, '-', error.message);
+            // Can't reach the status endpoint: assume the add-to-cart copy is
+            // still there. The server re-validates before saving the order.
+            status = 'temporary';
+        }
+        
+        if (status === 'temporary' || status === 'saved') {
+            console.log(`[CHECKOUT] Item ${item.id}: image ${item.imageId} available (${status})`);
+            continue;
+        }
+        
+        // Temp copy is gone - recover from the browser-side copy
+        console.log(`[CHECKOUT] Item ${item.id}: temp image expired, recovering from browser copy...`);
+        const blob = window.ImageStore ? await window.ImageStore.loadItemBlob(item.id) : null;
+        
+        if (!blob) {
+            // Neither the server nor the browser has the image anymore
+            throw new Error(`IMAGE_LOST:${item.id}`);
+        }
+        
+        // Reuse the existing upload helper (converts blob to data URL first)
+        const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error('Failed to read image from browser storage'));
+            reader.readAsDataURL(blob);
+        });
+        
+        const newImageId = await uploadImageBlob(dataUrl, item.id);
+        console.log(`[CHECKOUT] Item ${item.id}: re-uploaded as ${newImageId}`);
+        
+        // Keep the cart in localStorage in sync so a retry uses the fresh imageId
+        item.imageId = newImageId;
+        anyReuploaded = true;
+    }
+    
+    if (anyReuploaded) {
+        localStorage.setItem('modenloCart', JSON.stringify(fullCart));
+    }
+}
+
 // Handle form submission - NEW TWO-STAGE UPLOAD
 async function handleCheckout(e) {
     e.preventDefault();
@@ -324,12 +388,30 @@ async function handleCheckout(e) {
         return;
     }
     
-    console.log('[CHECKOUT] API is healthy, proceeding with image uploads...');
+    console.log('[CHECKOUT] API is healthy, verifying image availability...');
     
-    // Get full cart items (images already uploaded to server!)
+    // Get full cart items (temporary server copies from add-to-cart,
+    // plus browser-side safety copies in IndexedDB)
     const fullCart = getFullCart();
     
-    console.log('[CHECKOUT] Preparing order with imageIds (images already on server)...');
+    // Verify each image is still available on the server; re-upload from the
+    // browser copy if a temp copy expired. Prevents image loss during checkout.
+    try {
+        await ensureImagesAvailable(fullCart, submitButton);
+    } catch (error) {
+        console.error('[CHECKOUT] Image verification failed:', error);
+        submitButton.disabled = false;
+        submitButton.textContent = originalButtonText;
+        
+        if (error.message.startsWith('IMAGE_LOST:')) {
+            alert('We could not recover the image for one of your items - it is no longer available in your browser or on our server.\n\nPlease add that item to your cart again from the product page, then complete checkout.');
+        } else {
+            alert(`Failed to verify your images: ${error.message}\n\nPlease check your connection and try again.`);
+        }
+        return;
+    }
+    
+    console.log('[CHECKOUT] All images verified, preparing order...');
     submitButton.textContent = 'Processing order...';
     
     // Merge checkout items with cart items (imageIds already exist)
@@ -341,17 +423,17 @@ async function handleCheckout(e) {
             return checkoutItem;
         }
         
-        // Images already uploaded during "Add to Cart" - use existing imageId
+        // Images verified on the server during add-to-cart / recovery step above
         return {
             ...checkoutItem,
-            imageId: cartItem.imageId,  // Reference to file on server (already full-res!)
+            imageId: cartItem.imageId,  // Reference to temporary file on server (full-res!)
             previewImage: cartItem.previewImage
         };
     });
     
     try {
-        // STAGE 1: Skip upload - images already on server from addToCart!
-        console.log('[CHECKOUT] Images already uploaded, proceeding to order submission...');
+        // All images verified/available on the server - submit the order
+        console.log('[CHECKOUT] Images available, proceeding to order submission...');
         
         // Submit order with imageIds (images already on server!)
         console.log('[CHECKOUT] Submitting order...');
@@ -385,13 +467,40 @@ async function handleCheckout(e) {
         console.log('[CHECKOUT] Order payload size:', payloadSize, 'bytes (~' + (payloadSize / 1024).toFixed(2) + 'KB)');
         
         // Submit order to backend with retry logic
-        const response = await retryFetch(`${API_BASE}/orders`, {
+        let response = await retryFetch(`${API_BASE}/orders`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify(orderData)
         }, 3); // Try up to 3 times
+        
+        // Rare race: a temp copy expired between verification and submission
+        // (server answers 409 IMAGE_EXPIRED). Recover from the browser copy
+        // once and resubmit so the customer doesn't lose their order.
+        if (response.status === 409) {
+            let errorData = null;
+            try { errorData = await response.clone().json(); } catch (e) { /* not JSON */ }
+            
+            if (errorData && errorData.error === 'IMAGE_EXPIRED') {
+                console.log('[CHECKOUT] Server reported expired image(s) - recovering from browser copy and resubmitting...');
+                await ensureImagesAvailable(fullCart, submitButton);
+                
+                // Refresh imageIds in the order payload from the (updated) cart
+                for (const orderItem of fullOrderItems) {
+                    const cartItem = fullCart.find(c => c.id === orderItem.id);
+                    if (cartItem && cartItem.imageId) orderItem.imageId = cartItem.imageId;
+                }
+                
+                response = await retryFetch(`${API_BASE}/orders`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(orderData)
+                }, 3);
+            }
+        }
         
         // Log response details for debugging
         console.log('[CHECKOUT] Response status:', response.status);
@@ -437,6 +546,14 @@ async function handleCheckout(e) {
             };
             localStorage.setItem('modenloLastOrder', JSON.stringify(orderWithId));
             
+            // Order placed - the server has committed the images permanently.
+            // Remove the browser-side safety copies (no longer needed).
+            if (window.ImageStore) {
+                fullOrderItems.forEach(item => {
+                    if (item.id) window.ImageStore.deleteItemBlob(item.id);
+                });
+            }
+            
             // Clear cart and checkout data
             localStorage.removeItem('modenloCart');
             localStorage.removeItem('modenloCheckout');
@@ -454,7 +571,9 @@ async function handleCheckout(e) {
         // Provide helpful error message
         let userMessage = 'Error processing your order. Please try again.';
         
-        if (error.message.includes('Failed to upload image')) {
+        if (error.message.startsWith('IMAGE_LOST:')) {
+            userMessage = 'We could not recover the image for one of your items - it is no longer available in your browser or on our server.\n\nPlease add that item to your cart again from the product page, then complete checkout.';
+        } else if (error.message.includes('Failed to upload image')) {
             userMessage = `${error.message}\n\nPlease check your internet connection and try again.`;
         } else if (error.message.includes('Failed to fetch') || error.name === 'TypeError') {
             userMessage = 'Unable to connect to the order service.\n\n' +

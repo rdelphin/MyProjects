@@ -1645,7 +1645,8 @@ async function addToCart(e) {
         const fullResBlob = await new Promise(resolve => finalCanvas.toBlob(resolve, 'image/png'));
         console.log(`[ADD TO CART] Full-res blob size: ${(fullResBlob.size / 1024 / 1024).toFixed(2)}MB`);
         
-        // Upload full-res image to server IMMEDIATELY
+        // Upload full-res image to server (TEMPORARY storage - it only becomes
+        // permanent if an order is placed; abandoned carts are auto-cleaned)
         const itemId = Date.now();
         const formData = new FormData();
         formData.append('image', fullResBlob, `${itemId}.png`);
@@ -1696,10 +1697,10 @@ async function addToCart(e) {
         // Calculate total price
         let totalPrice = FRAME_SIZES[state.frameSize] ? FRAME_SIZES[state.frameSize].price : 0;
         
-        // Create cart item with imageId reference (full-res already on server!)
+        // Create cart item with imageId reference (temporary full-res copy on server)
         const cartItem = {
             id: itemId,
-            imageId: uploadResult.imageId, // Reference to full-res image on server
+            imageId: uploadResult.imageId, // Reference to temporary full-res image on server
             frameSize: state.frameSize,
             frameSizeName: FRAME_SIZES[state.frameSize] ? state.frameSize : '8x10',
             framePrice: FRAME_SIZES[state.frameSize] ? FRAME_SIZES[state.frameSize].price : 0,
@@ -1750,6 +1751,13 @@ async function addToCart(e) {
         const cart = getCart();
         cart.push(cartItem);
         saveCart(cart);
+        
+        // Keep a browser-side copy of the full-res image (IndexedDB). The server
+        // copy is temporary (auto-deleted if the cart is abandoned); this local
+        // copy lets checkout re-upload the image if the server temp copy expires.
+        if (window.ImageStore) {
+            await window.ImageStore.saveItemBlob(itemId, fullResBlob);
+        }
         
         // Show toast notification
         showToast('✅ Item added to cart!');
@@ -1881,6 +1889,11 @@ function showToast(message) {
 
 // Make addToCart globally accessible for onclick handler
 window.handleAddToCart = addToCart;
+
+// Clean up browser image copies that are no longer in the cart
+if (window.ImageStore) {
+    window.ImageStore.sweepOrphans(getCart());
+}
 
 // Initialize the app
 init();

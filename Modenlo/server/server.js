@@ -20,6 +20,15 @@ const CATEGORIES_FILE = path.join(__dirname, 'data', 'categories.json');
 const CLOCKS_FILE = path.join(__dirname, 'data', 'clocks.json');
 const UPLOADS_DIR = path.join(__dirname, '..', 'uploads', 'mounts');
 const ORIGINALS_DIR = path.join(__dirname, '..', 'uploads', 'originals');
+// Temporary storage for customer uploads: images land here at "Add to Cart" and
+// are ONLY moved to ORIGINALS_DIR (permanent) after an order is placed successfully.
+// Expired temp files (abandoned carts / failed checkouts) are auto-deleted.
+const TEMP_DIR = path.join(__dirname, '..', 'uploads', 'temp');
+const SAVED_IMAGES_FILE = path.join(__dirname, 'data', 'saved-images.json');
+
+// Temporary image retention policy
+const TEMP_IMAGE_TTL_MS = (parseFloat(process.env.TEMP_IMAGE_TTL_HOURS) || 24) * 60 * 60 * 1000;
+const TEMP_CLEANUP_INTERVAL_MS = parseInt(process.env.TEMP_CLEANUP_INTERVAL_MS, 10) || (10 * 60 * 1000);
 
 // Configure multer for mount uploads
 const storage = multer.diskStorage({
@@ -55,23 +64,25 @@ const upload = multer({
     }
 });
 
-// Configure multer for original images (disk storage - high resolution)
+// Configure multer for customer-uploaded images (disk storage - high resolution)
+// NOTE: Images are written to TEMP_DIR (temporary). They are moved to ORIGINALS_DIR
+// (permanent) only after an order referencing them is placed successfully.
 const originalsStorage = multer.diskStorage({
     destination: async function (req, file, cb) {
         try {
-            console.log(`[UPLOAD] Creating directory: ${ORIGINALS_DIR}`);
-            // Create originals directory if it doesn't exist
-            await fs.mkdir(ORIGINALS_DIR, { recursive: true });
-            console.log(`[UPLOAD] Directory ready: ${ORIGINALS_DIR}`);
+            // Create temp directory if it doesn't exist
+            await fs.mkdir(TEMP_DIR, { recursive: true });
+            console.log(`[UPLOAD] Creating directory: ${TEMP_DIR}`);
+            console.log(`[UPLOAD] Directory ready: ${TEMP_DIR}`);
             
             // Verify directory is writable
-            await fs.access(ORIGINALS_DIR, fs.constants.W_OK);
+            await fs.access(TEMP_DIR, fs.constants.W_OK);
             console.log(`[UPLOAD] Directory is writable`);
             
-            cb(null, ORIGINALS_DIR);
+            cb(null, TEMP_DIR);
         } catch (error) {
             console.error(`[UPLOAD] Error setting up destination:`, error);
-            console.error(`[UPLOAD] Attempted path: ${ORIGINALS_DIR}`);
+            console.error(`[UPLOAD] Attempted path: ${TEMP_DIR}`);
             console.error(`[UPLOAD] Current directory: ${__dirname}`);
             cb(error);
         }
@@ -99,29 +110,110 @@ const uploadOriginal = multer({
     }
 });
 
+// ---------------------------------------------------------------------------
+// Temporary image storage helpers
+//
+// Lifecycle: upload (/api/upload-image) -> uploads/temp (temporary, TTL-based)
+//            -> order placed successfully -> moved to uploads/originals
+//            -> association recorded in data/saved-images.json
+// Cart abandonment / failed checkout -> temp file expires and is auto-deleted.
+// ---------------------------------------------------------------------------
+
+// Validate an imageId so it can only reference files this system generated
+function isValidImageId(imageId) {
+    return typeof imageId === 'string' && /^original-\d+-[0-9a-z]+$/i.test(imageId);
+}
+
+// Locate an uploaded image in temp storage or (if already committed) permanent storage
+async function findImageFile(imageId) {
+    if (!isValidImageId(imageId)) return null;
+    
+    const tempPath = path.join(TEMP_DIR, `${imageId}.png`);
+    try {
+        await fs.access(tempPath);
+        return { path: tempPath, storage: 'temporary' };
+    } catch (error) { /* not in temp */ }
+    
+    const savedPath = path.join(ORIGINALS_DIR, `${imageId}.png`);
+    try {
+        await fs.access(savedPath);
+        return { path: savedPath, storage: 'saved' };
+    } catch (error) { /* not in originals either */ }
+    
+    return null;
+}
+
+// Delete temp images older than the TTL (abandoned carts, failed checkouts).
+// Uses file mtime, so cleanup is safe across server restarts (no manifest needed).
+async function cleanupTempImages() {
+    try {
+        const files = await fs.readdir(TEMP_DIR);
+        const now = Date.now();
+        let removed = 0;
+        
+        for (const file of files) {
+            if (!file.endsWith('.png')) continue;
+            const filePath = path.join(TEMP_DIR, file);
+            try {
+                const stats = await fs.stat(filePath);
+                if (now - stats.mtimeMs > TEMP_IMAGE_TTL_MS) {
+                    await fs.unlink(filePath);
+                    removed++;
+                }
+            } catch (error) {
+                console.error(`[TEMP CLEANUP] Error handling ${file}:`, error.message);
+            }
+        }
+        
+        if (removed > 0) {
+            console.log(`[TEMP CLEANUP] Removed ${removed} expired temp image(s) (TTL: ${TEMP_IMAGE_TTL_MS / 3600000}h)`);
+        }
+        return removed;
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            console.error('[TEMP CLEANUP] Error:', error.message);
+        }
+        return 0;
+    }
+}
+
+// Count temp images currently stored (for diagnostics)
+async function countTempImages() {
+    try {
+        const files = await fs.readdir(TEMP_DIR);
+        return files.filter(f => f.endsWith('.png')).length;
+    } catch (error) {
+        return 0; // directory may not exist yet
+    }
+}
+
+// Persist the image <-> order association index (small file, written on order success)
+async function readSavedImagesData() {
+    try {
+        const data = await fs.readFile(SAVED_IMAGES_FILE, 'utf8');
+        return JSON.parse(data);
+    } catch (error) {
+        return { images: [] };
+    }
+}
+
+async function writeSavedImagesData(data) {
+    try {
+        await fs.writeFile(SAVED_IMAGES_FILE, JSON.stringify(data, null, 2), 'utf8');
+        return true;
+    } catch (error) {
+        console.error('Error writing saved images data:', error);
+        return false;
+    }
+}
+
 // Simple in-memory session store (in production, use Redis or database)
 const sessions = new Map();
 
-// Temporary image storage for two-stage upload (images expire after 1 hour)
-const tempImageStore = new Map();
-
-// Auto-cleanup expired images every 10 minutes
-setInterval(() => {
-    const now = Date.now();
-    const oneHour = 60 * 60 * 1000;
-    let cleanedCount = 0;
-    
-    for (const [imageId, imageData] of tempImageStore.entries()) {
-        if (now - imageData.uploadedAt > oneHour) {
-            tempImageStore.delete(imageId);
-            cleanedCount++;
-        }
-    }
-    
-    if (cleanedCount > 0) {
-        console.log(`[CLEANUP] Removed ${cleanedCount} expired images from temp store`);
-    }
-}, 10 * 60 * 1000); // Every 10 minutes
+// NOTE: Customer image temp storage is disk-based (uploads/temp) with TTL-based
+// cleanup - see cleanupTempImages() below. The old in-memory tempImageStore Map
+// was removed: it was never populated by the disk-upload path and is superseded
+// by this system.
 
 // Admin credentials from environment variables
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
@@ -1076,9 +1168,10 @@ app.post('/api/upload-image', uploadOriginal.single('image'), async (req, res) =
         const stats = await fs.stat(imageFile.path);
         const sizeMB = (stats.size / 1024 / 1024).toFixed(2);
         
-        console.log(`[IMAGE UPLOAD] Saved to disk: ${imageFile.filename} (${sizeMB}MB)`);
-        console.log(`[IMAGE UPLOAD] Location: ${ORIGINALS_DIR}`);
+        console.log(`[IMAGE UPLOAD] Saved to TEMPORARY storage: ${imageFile.filename} (${sizeMB}MB)`);
+        console.log(`[IMAGE UPLOAD] Location: ${TEMP_DIR}`);
         console.log(`[IMAGE UPLOAD] Image ID: ${imageId}`);
+        console.log(`[IMAGE UPLOAD] Will become permanent only if an order is placed`);
         
         res.json({ 
             success: true, 
@@ -1087,7 +1180,9 @@ app.post('/api/upload-image', uploadOriginal.single('image'), async (req, res) =
             path: imageFile.path,
             size: stats.size,
             sizeMB: sizeMB,
-            message: 'Image saved to disk successfully'
+            storage: 'temporary',
+            expiresAt: new Date(Date.now() + TEMP_IMAGE_TTL_MS).toISOString(),
+            message: 'Image stored temporarily - saved permanently when the order is placed'
         });
         
     } catch (error) {
@@ -1103,6 +1198,14 @@ app.post('/api/upload-image', uploadOriginal.single('image'), async (req, res) =
 app.get('/api/download-image/:imageId', async (req, res) => {
     try {
         const { imageId } = req.params;
+        
+        // Only serve files this system generated (blocks path traversal)
+        if (!isValidImageId(imageId)) {
+            return res.status(400).json({ 
+                success: false, 
+                error: 'Invalid imageId' 
+            });
+        }
         
         // Construct file path
         const filePath = path.join(ORIGINALS_DIR, `${imageId}.png`);
@@ -1144,25 +1247,31 @@ app.get('/api/download-image/:imageId', async (req, res) => {
     }
 });
 
-// Get image by ID (for verification/debugging)
-app.get('/api/image/:imageId', (req, res) => {
+// Get image status by ID (used by checkout to verify an image is still available)
+app.get('/api/image/:imageId', async (req, res) => {
     try {
         const { imageId } = req.params;
-        const imageData = tempImageStore.get(imageId);
         
-        if (!imageData) {
+        const found = await findImageFile(imageId);
+        
+        if (!found) {
             return res.status(404).json({ 
                 success: false, 
+                status: 'missing',
                 error: 'Image not found or expired' 
             });
         }
         
+        const stats = await fs.stat(found.path);
+        
         res.json({
             success: true,
             imageId,
-            size: imageData.size,
-            uploadedAt: new Date(imageData.uploadedAt).toISOString(),
-            mimeType: imageData.mimeType
+            status: found.storage, // 'temporary' (order not placed yet) or 'saved' (order committed)
+            size: stats.size,
+            expiresAt: found.storage === 'temporary'
+                ? new Date(stats.mtimeMs + TEMP_IMAGE_TTL_MS).toISOString()
+                : null
         });
         
     } catch (error) {
@@ -1174,13 +1283,49 @@ app.get('/api/image/:imageId', (req, res) => {
     }
 });
 
+// Delete a temporary image (called when a cart item is removed).
+// Committed images (belonging to a placed order) are never deleted here.
+app.delete('/api/temp-image/:imageId', async (req, res) => {
+    try {
+        const { imageId } = req.params;
+        
+        if (!isValidImageId(imageId)) {
+            return res.status(400).json({ success: false, error: 'Invalid imageId' });
+        }
+        
+        const tempPath = path.join(TEMP_DIR, `${imageId}.png`);
+        
+        try {
+            await fs.unlink(tempPath);
+            console.log(`[TEMP DELETE] Removed temp image: ${imageId}`);
+            res.json({ success: true, deleted: true });
+        } catch (error) {
+            if (error.code === 'ENOENT') {
+                // Not in temp storage - check if it was already committed with an order
+                const found = await findImageFile(imageId);
+                res.json({ 
+                    success: true, 
+                    deleted: false, 
+                    alreadySaved: found ? found.storage === 'saved' : false 
+                });
+            } else {
+                throw error;
+            }
+        }
+        
+    } catch (error) {
+        console.error('[TEMP DELETE] Error:', error);
+        res.status(500).json({ success: false, error: 'Failed to delete temp image' });
+    }
+});
+
 // HEALTH CHECK ROUTE
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
     res.json({ 
         success: true, 
         message: 'API is running',
         timestamp: new Date().toISOString(),
-        tempImagesCount: tempImageStore.size
+        tempImagesCount: await countTempImages()
     });
 });
 
@@ -1247,6 +1392,28 @@ app.post('/api/orders', async (req, res) => {
             });
         }
         
+        // Verify every referenced image is still available on the server.
+        // Temp images expire (abandoned carts); the client re-uploads from its
+        // browser copy before submitting, so a miss here means recovery failed.
+        const missingImageIds = [];
+        for (const item of orderData.order.items) {
+            if (!item.imageId) continue; // legacy embedded imageData format
+            const found = await findImageFile(item.imageId);
+            if (!found) {
+                missingImageIds.push(item.imageId);
+            }
+        }
+        
+        if (missingImageIds.length > 0) {
+            console.warn('[ORDER] Rejecting order - images no longer available:', missingImageIds);
+            return res.status(409).json({
+                success: false,
+                error: 'IMAGE_EXPIRED',
+                message: 'One or more images expired from temporary storage. Please retry the order.',
+                missingImageIds
+            });
+        }
+        
         // NEW SYSTEM: Keep imageId references in order (much smaller JSON!)
         // Only fetch imageData when needed (for emails)
         const processedItems = orderData.order.items.map((item, index) => {
@@ -1290,13 +1457,43 @@ app.post('/api/orders', async (req, res) => {
         await writeOrdersData(ordersFile);
         console.log('[ORDER] Order saved to file');
         
-        // Clean up temp images after successful order
-        orderData.order.items.forEach((item, index) => {
-            if (item.imageId && tempImageStore.has(item.imageId)) {
-                tempImageStore.delete(item.imageId);
-                console.log(`[ORDER] Cleaned up temp image: ${item.imageId}`);
+        // ORDER PLACED SUCCESSFULLY - commit customer images to permanent storage.
+        // Temp files are moved from uploads/temp to uploads/originals and recorded
+        // in saved-images.json so each image stays associated with its order/item.
+        // (Images are NEVER made permanent before this point.)
+        const savedImages = await readSavedImagesData();
+        let imagesSaved = 0;
+        
+        for (const item of order.order.items) {
+            if (!item.imageId) continue; // legacy format: imageData already embedded in order
+            
+            try {
+                const found = await findImageFile(item.imageId);
+                
+                if (found && found.storage === 'temporary') {
+                    await fs.rename(found.path, path.join(ORIGINALS_DIR, `${item.imageId}.png`));
+                }
+                
+                savedImages.images.push({
+                    imageId: item.imageId,
+                    orderId,
+                    itemId: item.id,
+                    productType: item.productType || 'frame',
+                    frameSize: item.frameSize,
+                    orientation: item.orientation,
+                    savedAt: new Date().toISOString()
+                });
+                imagesSaved++;
+                console.log(`[ORDER] Image committed to permanent storage: ${item.imageId} (order ${orderId}, item ${item.id})`);
+            } catch (error) {
+                // The order is already placed - never fail it because of a commit
+                // problem, but log loudly so the image can be recovered manually.
+                console.error(`[ORDER] FAILED to commit image ${item.imageId} for order ${orderId}:`, error);
             }
-        });
+        }
+        
+        await writeSavedImagesData(savedImages);
+        console.log(`[ORDER] Committed ${imagesSaved} image(s) to permanent storage`);
         
         // Send customer confirmation email
         const customerEmail = await emailService.sendCustomerConfirmation(orderData);
@@ -1325,7 +1522,8 @@ app.post('/api/orders', async (req, res) => {
             success: true,
             orderId,
             customerEmailSent: customerEmail.success,
-            adminEmailSent: adminEmail.success
+            adminEmailSent: adminEmail.success,
+            imagesSaved
         });
         
     } catch (error) {
@@ -1621,6 +1819,38 @@ app.get('/download/:orderId/:token', async (req, res) => {
                         const successMsg = document.getElementById('success-' + itemIndex);
                         const item = orderData[itemIndex];
                         
+                        // NEW STORAGE SYSTEM: image was committed to server storage
+                        // when the order was placed - download it directly.
+                        if (item.imageId) {
+                            btn.textContent = '⏳ Downloading...';
+                            btn.disabled = true;
+                            
+                            try {
+                                const response = await fetch('/api/download-image/' + item.imageId);
+                                if (!response.ok) throw new Error('Server returned ' + response.status);
+                                const blob = await response.blob();
+                                const url = URL.createObjectURL(blob);
+                                const a = document.createElement('a');
+                                a.href = url;
+                                a.download = orderId + '-item' + (itemIndex + 1) + '-' + item.frameSize + '-' + item.orientation + '.png';
+                                document.body.appendChild(a);
+                                a.click();
+                                document.body.removeChild(a);
+                                URL.revokeObjectURL(url);
+                                
+                                downloadedItems.add(itemIndex);
+                                btn.textContent = '✓ Downloaded';
+                                successMsg.style.display = 'block';
+                            } catch (error) {
+                                console.error('Download error:', error);
+                                alert('Error downloading image: ' + error.message);
+                                btn.textContent = '📥 Download High-Res';
+                                btn.disabled = false;
+                            }
+                            return;
+                        }
+                        
+                        // OLD SYSTEM FALLBACK: generate from embedded imageData
                         if (!item.imageData) {
                             alert('Image data not found for this item.');
                             return;
@@ -1763,7 +1993,8 @@ async function validateUploadDirectories() {
     
     const directories = [
         { path: UPLOADS_DIR, name: 'Mounts directory' },
-        { path: ORIGINALS_DIR, name: 'Originals directory' }
+        { path: ORIGINALS_DIR, name: 'Originals directory (permanent images)' },
+        { path: TEMP_DIR, name: 'Temp images directory (pending orders)' }
     ];
     
     for (const dir of directories) {
@@ -1891,4 +2122,10 @@ app.listen(PORT, '0.0.0.0', async () => {
     
     // Validate upload directories on startup
     await validateUploadDirectories();
+    
+    // Auto-delete expired temp images (abandoned carts / failed checkouts):
+    // run once at startup, then on a fixed interval.
+    await cleanupTempImages();
+    setInterval(cleanupTempImages, TEMP_CLEANUP_INTERVAL_MS);
+    console.log(`🕒 Temp image cleanup: every ${TEMP_CLEANUP_INTERVAL_MS / 60000}min (TTL: ${TEMP_IMAGE_TTL_MS / 3600000}h)`);
 });
